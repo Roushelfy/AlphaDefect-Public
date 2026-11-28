@@ -838,6 +838,10 @@ def main(argv=None):
             # 模型扩容后的检查点（tools/grow_model.py）不带优化器状态：全新的 Adam 头几步步子偏大，先从一成学习率逐步升上去
             warmup_left = cfg.opt_warmup
             print(f"检查点不带优化器状态（模型扩容）：重新建立优化器，前 {warmup_left} 次更新学习率从一成逐步升到 {cfg.lr}", flush=True)
+        if "opt" in blob and blob.get("warmup_left"):
+            # 预热没走完就被打断（集群上被抢占、重排队，2026-11-28）：接着检查点里记的剩余次数走，不直接跳到满学习率
+            warmup_left = int(blob["warmup_left"])
+            print(f"学习率预热接着检查点里的：还剩 {warmup_left} 次更新", flush=True)
         # 优化器状态里带着上次的学习率，载入后会盖掉配置：按配置重设，改 lr 的分叉才真正生效（2026-10-26 降学习率前发现）
         for g in opt.param_groups:
             if g["lr"] != cfg.lr:
@@ -954,7 +958,8 @@ def main(argv=None):
                         **({"sf_x": sf_x_state()} if cfg.sf_adam or cfg.sf_muon else {}),     # 免调度的平均点 x（整个网络）
                         **({"sf_restart": sf_restart_tag} if sf_restart_tag else {}),     # 做过的“重新开始平均”标记（config.sf_restart）
                         **({"co": {k: v.detach().cpu() for k, v in co.state_dict().items()}, "co_opt": co_opt.state_dict()} if co is not None else {}),
-                        **({"fh_opt": fh_opt.state_dict(), "fh_sd": fh_sd.detach().cpu()} if fh_opt is not None else {})} or None
+                        **({"fh_opt": fh_opt.state_dict(), "fh_sd": fh_sd.detach().cpu()} if fh_opt is not None else {}),
+                        **({"warmup_left": int(warmup_left)} if warmup_left > 0 else {})} or None     # 学习率预热还剩几次（续跑时接着走）
     shm = Path("/dev/shm") if Path("/dev/shm").exists() else run_dir
     weights_path = shm / f"sts2rl_{os.getpid()}.pt"
     # 分类价值头的换用比例（决策记录 261）：写在网络的缓冲里（随权重发给采集进程、存进检查点），每版按门槛决定升不升，见 config.hl_gate

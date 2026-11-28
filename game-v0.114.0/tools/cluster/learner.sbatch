@@ -5,8 +5,10 @@
 #     --requeue 让作业重新排队，换了节点也照样续跑；对外地址写到 $AD_RUN/bridge_addr.json，远程采集自己跟过去。
 #   - 学习进程意外退出（不是收到 SIGTERM、运行目录也没有 STOP）时，30 秒后在本作业里重新拉起，一小时内最多 AD_MAX_RESTARTS 次。
 #   - CUDA MPS 用本作业自己的管道目录（默认的 /tmp/nvidia-mps 是整台机器共用的，别的用户的作业也在这台机器上）。
+#   - 检查点备份（取代 cron 的 ckpt_backup.sh）：作业每次开始（含重排队后）、每次意外退出后重新拉起前各带标记备份一次；
+#     运行中每 AD_BACKUP_MIN 分钟备份一次（检查点没变就跳过），$AD_RUN/backups/ 里保留最近 AD_BACKUP_KEEP 份（每份约 0.44 GB）。
 # 环境变量：AD_RUN（运行目录，必填）、AD_BRIDGE_PORT（默认按作业号取 40000–59999）、AD_EXTRA（追加给 train_defect.py 的参数）、
-#          MPS（1 开、0 关，默认 1）、AD_MAX_RESTARTS（默认 6）
+#          MPS（1 开、0 关，默认 1）、AD_MAX_RESTARTS（默认 6）、AD_BACKUP_MIN（默认 30，0 为不定时备份）、AD_BACKUP_KEEP（默认 48）
 # 停止：touch $AD_RUN/STOP 后 scancel（学习进程收到 SIGTERM 会先存检查点）；继续：rm STOP 再提交。
 #SBATCH -p rtx-mid
 #SBATCH --gres=gpu:1
@@ -36,10 +38,21 @@ if [ "${MPS:-1}" = 1 ] && command -v nvidia-cuda-mps-control >/dev/null; then
   mkdir -p "$CUDA_MPS_PIPE_DIRECTORY" "$CUDA_MPS_LOG_DIRECTORY"
   nvidia-cuda-mps-control -d && MPS_ON=1 && log "已启动本作业的 CUDA MPS（$MPS_DIR）"
 fi
+backup() {     # backup [标记]：标记为空时是定时备份（检查点没变就跳过）
+  RUN_DIR="$RUN" KEEP="${AD_BACKUP_KEEP:-48}" TAG="${1:-}" bash "$AD_REPO/tools/remote/ckpt_backup.sh" >> "$RUN/train.out" 2>&1 \
+    || log "备份失败（标记 ${1:-定时}）"
+}
+[ -f "$RUN/latest.pt" ] && { backup "start-${SLURM_JOB_ID:-x}-r${SLURM_RESTART_COUNT:-0}"; log "已备份开训前的检查点（$(tail -1 "$RUN/backups/backup.log" 2>/dev/null)）"; }
+BK_PID=
+if [ "${AD_BACKUP_MIN:-30}" -gt 0 ]; then
+  ( trap 'exit 0' TERM; while sleep $(( ${AD_BACKUP_MIN:-30} * 60 )); do backup; done ) &
+  BK_PID=$!
+fi
 PID=
 TERMED=0
 cleanup() {
   [ -n "$PID" ] && kill -0 "$PID" 2>/dev/null && { kill -TERM "$PID"; wait "$PID"; }
+  [ -n "$BK_PID" ] && kill "$BK_PID" 2>/dev/null
   [ "$MPS_ON" = 1 ] && echo quit | nvidia-cuda-mps-control >/dev/null 2>&1
   rm -rf "$MPS_DIR"
 }
@@ -65,5 +78,6 @@ while :; do
   recent=0; for t in "${starts[@]}"; do [ $((now - t)) -lt 3600 ] && recent=$((recent + 1)); done
   if [ "$recent" -gt "${AD_MAX_RESTARTS:-6}" ]; then log "一小时内已重启 $recent 次，停下等人看（train.out）"; exit 1; fi
   pkill -u "$(id -u)" -f "$AD_REPO/engine/Sts2Headless/bin/[R]elease/net9.0/Sts2Headless.dll serve" 2>/dev/null
+  backup "restart-rc$rc"
   sleep 30
 done
