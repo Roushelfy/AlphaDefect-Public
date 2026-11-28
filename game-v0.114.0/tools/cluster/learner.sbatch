@@ -11,9 +11,10 @@
 #          MPS（1 开、0 关，默认 1）、AD_MAX_RESTARTS（默认 6）、AD_BACKUP_MIN（默认 30，0 为不定时备份）、AD_BACKUP_KEEP（默认 48）
 # 停止：touch $AD_RUN/STOP 后 scancel（学习进程收到 SIGTERM 会先存检查点）；继续：rm STOP 再提交。
 #SBATCH -p rtx-mid
+# RTX 集群的用量规定（管理员 2026-11-28 提醒；Slurm 本身不拦）：每张卡最多 16 个 CPU 核、119.5 GB 内存。多要核、内存就得按比例多要卡
 #SBATCH --gres=gpu:1
-#SBATCH -c 32
-#SBATCH --mem=256G
+#SBATCH -c 16
+#SBATCH --mem=112G
 #SBATCH -t 7-00:00:00
 #SBATCH --requeue
 #SBATCH --open-mode=append
