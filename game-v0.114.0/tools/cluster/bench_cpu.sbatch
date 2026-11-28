@@ -20,5 +20,5 @@ OUT=$AD_DATA/logs/bench/cpu-${SLURM_JOB_ID:-$$}; mkdir -p "$OUT"
     STS2_CHARS=${AD_CHAR:-FOOL} "$AD_PY" -I bench_async.py "$n" 20 run
   done
   "$AD_PY" -I "$AD_REPO/tools/remote/bench.py" --config "$AD_CFG" --ckpt "$AD_CKPT" --device cpu --collect-only --no-eval \
-      --engine-s 0 --grid "${AD_GRID:-48x4,64x4,96x2,96x3,128x2}" --out "$OUT"
+      --engine-s 0 --grid "${AD_GRID:-48x4,64x4,96x2,96x3,128x2}" ${AD_BENCH_ARGS:-} --out "$OUT"
 } 2>&1 | tee "$OUT/bench_cpu.log"
