@@ -52,9 +52,12 @@ def main() -> None:
         print(f"最后一版距今 {now - recs[-1].get('time', now):.0f} 秒；累计 {recs[-1].get('total_steps'):,} 决策")
     for cj in sorted(run.glob("collector*/collector.json")):
         c = json.loads(cj.read_text())
+        # 连接、权重的错误是最近一次断线留下的，重连后仍在文件里：只在断开时显示；采集进程的错误总是显示
+        err = [] if c.get("connected") else [c.get("traj_err"), c.get("weights_err")]
+        err = [e for e in err + [c.get("actor_err")] if e]
         print(f"远程采集 {cj.parent.name}：连接 {c.get('connected')}，权重 v{c.get('version')}，存活 {c.get('alive')}/{c.get('actors')} 个采集进程，"
               f"已送 {c.get('sent')} 条（{c.get('sent_mb', 0):.0f} MB），{now - c.get('time', now):.0f} 秒前更新；"
-              f"错误：{c.get('traj_err') or c.get('weights_err') or c.get('actor_err') or '无'}")
+              f"错误：{'；'.join(err) or '无'}（采集进程出错累计 {c.get('actor_errs', 0)} 次）")
     stop = run / "STOP"
     if stop.exists():
         print(f"有 STOP 标记：{stop.read_text()[:300]}")
