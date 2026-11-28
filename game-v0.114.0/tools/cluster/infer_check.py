@@ -47,7 +47,7 @@ def collect(net, character: str, n_frames: int, envs: int, req_extra: dict, seed
             if ended:
                 for i, o in env.reset_some({i: req(i, k[i]) for i in ended}).items():
                     obs[i] = o
-            b = collate_ragged(Ragged.from_obs(obs, np.full(len(obs), MODE_RUN)))
+            b = collate_ragged(Ragged.from_obs(obs, np.full(len(obs), MODE_RUN))).to(torch.device("cpu"))
             with torch.no_grad():
                 logits, _, _ = net.forward_phi(b)
             acts = torch.multinomial(torch.softmax(logits.float(), -1), 1, generator=rng).squeeze(1).tolist()
@@ -120,6 +120,7 @@ def main() -> None:
     res = {"ckpt": a.ckpt, "version": blob.get("version"), "character": a.character, "device": a.device, "threads": a.threads,
            "frames": len(frames), "tokens_mean": float(ntok.mean()), "tokens_p95": float(np.quantile(ntok, 0.95)),
            "cands_mean": float(ncand.mean()), "speed": [], "agree": {}}
+    # 打包注意力（fast）只在显卡上有：嵌套张量的注意力在 CPU 上跑不了（2026-11-28 在 torch 2.14.1 上试过，报 CUDA 错误）
     variants = [("fp32", False, False), ("bf16", True, False)]
     if device.type == "cuda":
         variants += [("fast_fp32", False, True), ("fast_bf16", True, True)]
@@ -127,7 +128,12 @@ def main() -> None:
     ref = None
     for name, amp, fast in variants:
         net.fast = fast
-        run_batches(net, frames[:max(bss) * 4], max(bss), device, amp)       # 预热（显卡上的内核选择、CPU 上的线程池）
+        try:
+            run_batches(net, frames[:max(bss) * 4], max(bss), device, amp)       # 预热（显卡上的内核选择、CPU 上的线程池）
+        except Exception as e:      # 如 CPU 上不支持嵌套张量的注意力
+            print(f"{name}：跑不了（{type(e).__name__}: {str(e)[:200]}）", flush=True)
+            res.setdefault("failed", {})[name] = f"{type(e).__name__}: {str(e)[:500]}"
+            continue
         for bs in bss:
             lp, v, tc, tf = run_batches(net, frames, bs, device, amp, reps=1)
             row = {"variant": name, "batch": bs, "collate_ms_per_frame": 1e3 * tc / len(frames), "forward_ms_per_frame": 1e3 * tf / len(frames),
