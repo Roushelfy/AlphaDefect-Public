@@ -14,6 +14,7 @@
 """
 from __future__ import annotations
 
+import contextlib
 import gzip
 import hashlib
 import json
@@ -627,6 +628,9 @@ def _actor_loop(rank: int, cfg, weights_path: str, out_queue, stop_event) -> Non
     tape_dir = os.path.join(cfg.run_dir, "run_replays")
     value_probe = ActorProbe(cfg, rank) if cfg.value_probe else None
     net = PolicyValueNet(cfg.model).eval()
+    # 采集推理提速（config.actor_fast / actor_bf16，默认关）：fast 只在显卡上生效（打包注意力要 CUDA）
+    net.fast = bool(cfg.actor_fast) and device.type == "cuda"
+    infer_amp = (lambda: torch.autocast(device.type, dtype=torch.bfloat16)) if cfg.actor_bf16 else contextlib.nullcontext
     # 跳过稳赢战斗（config.skip_easy，reports/跳过稳赢战斗方案.md）：结果头随权重换；判定、抽结果用单独的随机数，不改变课程抽样的随机数序列
     co = {"mod": CombatOutcomeHeads(cfg.model.d).eval(), "ok": False} if cfg.skip_easy else None
     skip_rng = np.random.default_rng(cfg.seed * 1000 + rank + 5555)
@@ -993,7 +997,11 @@ def _actor_loop(rank: int, cfg, weights_path: str, out_queue, stop_event) -> Non
                 cvm = np.array([e[0].mode for e in cv_ready for _ in e[2]], dtype=modes.dtype)
                 batch = collate_ragged(Ragged.from_obs(obs + views + cvo, np.concatenate([modes, np.full(len(views), MODE_RUN), cvm]))).to(device)
                 with torch.no_grad():
-                    logits, values, z = net.forward_phi(batch)
+                    with infer_amp():
+                        logits, values, z = net.forward_phi(batch)
+                    # actor_bf16 时前向输出是 bf16：转回 float32 再抽样、记对数概率（关时本来就是 float32，.float() 不复制）
+                    logits, values = logits.float(), values.float()
+                    z = z.float() if torch.is_tensor(z) else z
                     values_cv = values[len(ids) + len(views):].float().cpu().numpy() if cvo else None
                     logits, values = logits[:len(ids)], values[:len(ids)]
                     dist = torch.distributions.Categorical(logits=logits)

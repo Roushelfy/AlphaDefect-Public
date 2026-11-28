@@ -985,6 +985,14 @@ def main(argv=None):
         bridge = BridgeServer(cfg.bridge_bind, cfg.bridge_port, load_token(cfg.bridge_token_file), feeder.buf.put, weights_path)
         bridge.set_version(version)
         print(f"双机协同：在 {cfg.bridge_bind}:{cfg.bridge_port} 等远程采集机", flush=True)
+        if cfg.bridge_addr_file:
+            # 集群：对外地址写到共享盘，远程采集（remote_actors.py --host-file）每次重连前重新读。
+            # bridge_advertise 为空时取本机主机名解析出的地址（监听在全部接口时也能给出一个对端连得上的地址）
+            from .bridge import write_addr
+            import socket as _socket
+            adv = cfg.bridge_advertise or (cfg.bridge_bind if cfg.bridge_bind not in ("", "0.0.0.0") else _socket.gethostbyname(_socket.gethostname()))
+            write_addr(Path(cfg.bridge_addr_file), adv, cfg.bridge_port)
+            print(f"双机协同：对外地址 {adv}:{cfg.bridge_port} 已写到 {cfg.bridge_addr_file}", flush=True)
     sampler_stop = threading.Event(); start_sampler(run_dir, sampler_stop)
     from .value_probe import LearnerProbe
     value_probe = LearnerProbe(cfg) if cfg.value_probe else None

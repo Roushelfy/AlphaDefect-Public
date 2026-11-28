@@ -198,7 +198,25 @@ class BridgeServer:
 
 
 # ---------------------------------------------------------------- A：客户端
-def _connect(host: str, port: int, token: bytes, role: bytes) -> socket.socket:
+def write_addr(path: Path, host: str, port: int) -> None:
+    """学习端把自己对外的地址写到共享盘（集群上学习作业被抢占、重新排队后会换节点，远程采集按这个文件重连）。"""
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps({"host": host, "port": int(port), "time": time.time()}))
+    tmp.replace(path)
+
+
+def addr_file(path: str):
+    """返回每次调用都重新读地址文件的函数，给 weights_loop / traj_loop 当 host 用；文件还没有时抛异常，调用方照常过 3 秒重试。"""
+    def get() -> tuple[str, int]:
+        d = json.loads(Path(path).read_text())
+        return str(d["host"]), int(d["port"])
+    return get
+
+
+def _connect(host, port: int, token: bytes, role: bytes) -> socket.socket:
+    # host 可以是固定地址，也可以是无参函数（每次重连前重新取 (host, port)，见 addr_file）
+    if callable(host):
+        host, port = host()
     s = socket.create_connection((host, port), timeout=30)
     s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
     s.sendall(token + role)
@@ -208,8 +226,10 @@ def _connect(host: str, port: int, token: bytes, role: bytes) -> socket.socket:
 
 def weights_loop(host: str, port: int, token: bytes, path: Path, stop: threading.Event, status: dict) -> None:
     """一直从 B 取最新权重，原子地写到 path（采集进程照常读这个文件）。断线就重连。"""
-    have = -1
     while not stop.is_set():
+        # 每次（重）连都从 −1 要起：学习端从检查点续跑时版本会比这边手上的低（检查点之后的几版已作废），
+        # 原来带着旧的 have 重连，服务端要等版本追过它才发，这期间远程采集一直用作废时间线上的权重、送来的步全被丢掉
+        have = -1
         try:
             s = _connect(host, port, token, b"W")
             while not stop.is_set():

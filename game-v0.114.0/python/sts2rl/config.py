@@ -37,6 +37,12 @@ class TrainConfig:
     actor_threads: int = 1          # 采集进程的 torch 线程数（CPU 推理时）
     learner_threads: int = 4
     infer_wait_ms: float = 2.0      # 采集进程凑批的最长等待
+    # 采集推理提速（集群，2026-11-28；默认全关，与原来完全相同）：
+    # actor_fast：采集进程在显卡上推理时也用学习端的打包变长注意力（PolicyValueNet.fast，learner_fast 那一项，数学等价）；CPU 上不生效。
+    # actor_bf16：采集进程推理套 bf16 自动混合精度（cpu 与 cuda 都可），输出转回 float32 再抽样、记对数概率。
+    #   出手概率与学习端重算的有微小偏差，进 PPO 的概率比（学习端 bf16 的偏差平均约 0.2%，见 learner_bf16）；上线前用 tools/cluster/infer_check.py 量
+    actor_fast: bool = False
+    actor_bf16: bool = False
     # PPO
     gamma: float = 1.0
     lam: float = 0.95
@@ -309,6 +315,10 @@ class TrainConfig:
     bridge_port: int = 0
     bridge_bind: str = ""
     bridge_token_file: str = ""
+    # 集群（tools/cluster/）：学习端开桥后把对外地址写到这个文件（共享盘），远程采集用 remote_actors.py --host-file 读；空为不写（同原来）。
+    # bridge_advertise 为写进去的地址，空时取 bridge_bind，bridge_bind 也空（监听全部接口）时取本机主机名解析出的地址
+    bridge_addr_file: str = ""
+    bridge_advertise: str = ""
     snapshot_pool: int = 256        # 每个采集进程每个快照池保留最近多少份
     # 求解器筛选的 Boss 练习（2026-10-25 起，见 solver_pool.py）：本机用 Combat Solver 标注真实快照能不能赢，
     # 真实快照的 Boss 名额里 solver_share 改打“能赢”的局面，模型还没赢过的优先

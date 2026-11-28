@@ -28,7 +28,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "python"))
 
 from sts2rl.actor import run_actor  # noqa: E402
-from sts2rl.bridge import load_token, traj_loop, weights_loop  # noqa: E402
+from sts2rl.bridge import addr_file, load_token, traj_loop, weights_loop  # noqa: E402
 from sts2rl.config import TrainConfig  # noqa: E402
 from sts2rl.resources import start_sampler  # noqa: E402
 
@@ -37,9 +37,14 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", required=True)
     ap.add_argument("--run-dir", required=True)
-    ap.add_argument("--host", required=True)
-    ap.add_argument("--port", type=int, required=True)
+    ap.add_argument("--host", default="")
+    ap.add_argument("--port", type=int, default=0)
+    # 集群（tools/cluster/）：学习端把地址写进运行目录的 bridge_addr.json，每次重连前重新读（学习作业被抢占后换节点也跟得上）；给了就不用 --host/--port
+    ap.add_argument("--host-file", default="")
     ap.add_argument("--token-file", required=True)
+    # 采集进程的推理设备：auto 为有显卡用 cuda、没有用 cpu（原来写死 cuda，纯 CPU 节点上起不来）
+    ap.add_argument("--device", default="auto", choices=["auto", "cuda", "cpu"])
+    ap.add_argument("--threads", type=int, default=0, help="CPU 推理时每个采集进程的 torch 线程数；0 为沿用配置的 actor_threads")
     ap.add_argument("--actors", type=int, default=10)
     ap.add_argument("--envs", type=int, default=20)
     ap.add_argument("--rank0", type=int, default=100)
@@ -49,13 +54,23 @@ def main() -> None:
     run_dir = Path(a.run_dir).expanduser(); run_dir.mkdir(parents=True, exist_ok=True)
     cfg = TrainConfig.from_args(["--config", a.config, "--run-dir", str(run_dir)])
     cfg.actors, cfg.envs_per_actor, cfg.room_log = a.actors, a.envs, 0.0
-    cfg.actor_device = "cuda"
+    if a.device == "auto":
+        import torch
+        a.device = "cuda" if torch.cuda.is_available() else "cpu"
+    cfg.actor_device = a.device
+    if a.threads > 0:
+        cfg.actor_threads = a.threads
+    if not a.host_file and not (a.host and a.port):
+        ap.error("要给 --host-file，或者 --host 与 --port")
+    host = addr_file(a.host_file) if a.host_file else a.host
     token = load_token(a.token_file)
     shm = Path("/dev/shm") if Path("/dev/shm").exists() else run_dir
     weights = Path(a.weights) if a.weights else shm / "sts2rl_remote.pt"
     stop_t = threading.Event()
-    status: dict = {"started": time.time(), "host": a.host, "actors": a.actors, "envs": a.envs}
-    threading.Thread(target=weights_loop, args=(a.host, a.port, token, weights, stop_t, status), daemon=True).start()
+    status: dict = {"started": time.time(), "host": a.host_file or a.host, "actors": a.actors, "envs": a.envs,
+                    "device": cfg.actor_device, "threads": cfg.actor_threads}
+    print(f"采集进程推理设备 {cfg.actor_device}（torch 线程 {cfg.actor_threads}）", flush=True)
+    threading.Thread(target=weights_loop, args=(host, a.port, token, weights, stop_t, status), daemon=True).start()
     print("等第一份权重…", flush=True)
     while "version" not in status:
         time.sleep(1)
@@ -65,7 +80,7 @@ def main() -> None:
     # 本机队列只当缓冲（约 0.25 批）：B 那边的队列满了会反压到这里，囤多了只会让轨迹变旧、在 B 上被当作过旧丢掉
     q = ctx.Queue(maxsize=max(64, int(0.25 * cfg.batch_steps / cfg.queue_item_steps)))
     stop = ctx.Event()
-    threading.Thread(target=traj_loop, args=(a.host, a.port, token, q, stop_t, status), daemon=True).start()
+    threading.Thread(target=traj_loop, args=(host, a.port, token, q, stop_t, status), daemon=True).start()
     procs: dict[int, mp.Process] = {}
 
     def spawn(r: int) -> None:

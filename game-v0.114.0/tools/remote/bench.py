@@ -462,6 +462,7 @@ def main():
     ap.add_argument("--learn-s", type=float, default=25.0, help="采集 + 学习的计时秒数")
     ap.add_argument("--engine-s", type=float, default=15.0, help="引擎测试每项秒数；0 跳过引擎测试")
     ap.add_argument("--no-eval", action="store_true", help="不启动评测进程")
+    ap.add_argument("--collect-only", action="store_true", help="只测采集、不跑学习（集群的纯 CPU 采集节点，配 --device cpu）")
     ap.add_argument("--no-pin", action="store_true", help="不测亲和性")
     ap.add_argument("--device", default="", help="覆盖推理与学习设备（cpu 只用于本机试跑）")
     ap.add_argument("--batch-steps", type=int, default=0, help="覆盖每批决策数（只用于本机试跑）")
@@ -559,6 +560,12 @@ def main():
 
     def measure_point(fl: Fleet, tag: str) -> dict:
         r1 = window(fl, a.collect_s, gpu)
+        if a.collect_only:
+            # 纯采集机（集群的 CPU 节点，tools/cluster/）：不跑学习，“采集 + 学习”一段就用采集单独的读数，预计吞吐 = 采集吞吐
+            pt = {"actors": fl.actors, "envs_per_actor": fl.envs, "engines": fl.actors * fl.envs, "collect": r1, "collect_learn": r1,
+                  "learn_cap_sps": 10 ** 9, "predicted_sps": r1["sps"], "tag": tag}
+            say(f"  {fl.actors:2d} × {fl.envs:2d} = {fl.actors * fl.envs:3d} 引擎：采集 {r1['sps']:6,} 决策/秒（CPU {r1['cpu']}%，显卡 {r1['gpu']}%）；内存 {r1['mem_gb']} GB")
+            return pt
         if not learner_ready[0]:
             report["learn_batch"] = learner.prepare(buf); learner_ready[0] = True
             say(f"  学习用的数据：{report['learn_batch']}")
